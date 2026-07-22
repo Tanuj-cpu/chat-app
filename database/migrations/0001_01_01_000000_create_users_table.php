@@ -13,11 +13,22 @@ return new class extends Migration
     {
         Schema::create('users', function (Blueprint $table) {
             $table->id();
+            $table->uuid('uuid')->unique();
+            $table->enum('role', ['super_admin', 'admin', 'user'])->default('user');
             $table->string('name');
+            $table->string('username')->unique();
+            $table->string('slug')->unique();
             $table->string('email')->unique();
+            $table->string('avatar')->nullable();
             $table->timestamp('email_verified_at')->nullable();
             $table->string('password');
             $table->rememberToken();
+            $table->enum('account_type', ['public', 'private'])->default('public');
+            $table->integer('dnd')->default(0);
+            $table->boolean('allow_messages')->default(true);
+            $table->boolean('is_active')->default(true);
+            $table->tinyInteger('first_time_login')->default(1);
+            $table->timestamp('last_seen_at')->nullable();
             $table->timestamps();
         });
 
