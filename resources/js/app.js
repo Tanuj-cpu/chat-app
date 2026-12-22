@@ -2,7 +2,8 @@ import './bootstrap';
 import 'bootstrap/dist/js/bootstrap.bundle.min.js';
 import '../css/app.css';
 import Alpine from 'alpinejs';
-import { requestFcmToken } from './firebase';
+import { getToken } from 'firebase/messaging';
+import { messaging, requestFcmToken } from './firebase';
 
 window.Alpine = Alpine;
 Alpine.start();
@@ -180,9 +181,6 @@ document.addEventListener('submit', (e) => {
 
         (async () => {
             try {
-                const { messaging } = await import('./firebase');
-                const { getToken } = await import('firebase/messaging');
-                
                 // Get current token
                 const token = await getToken(messaging);
                 if (token) {
