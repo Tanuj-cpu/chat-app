@@ -17,15 +17,21 @@ class FirebaseService
     private string $privateKey;
     protected ?string $firebaseToken = null;
 
-    public function __construct()
+    private function loadCredentials(): void
     {
         $credentialsPath = storage_path('app/firebase/firebase_credentials.json');
 
-        if (! file_exists($credentialsPath)) {
+        if (! is_readable($credentialsPath)) {
             throw new RuntimeException("Firebase credentials file not found at: {$credentialsPath}");
         }
 
         $config = json_decode(file_get_contents($credentialsPath), true);
+
+        foreach (['project_id', 'client_email', 'private_key'] as $field) {
+            if (! is_string($config[$field] ?? null) || trim($config[$field]) === '') {
+                throw new RuntimeException('Invalid Firebase service account configuration.');
+            }
+        }
 
         $this->projectId = $config['project_id'];
         $this->clientEmail = $config['client_email'];
@@ -41,6 +47,7 @@ class FirebaseService
             return $this->firebaseToken;
         }
 
+        $this->loadCredentials();
         $now = time();
         $payload = [
             'iss' => $this->clientEmail,
@@ -168,8 +175,7 @@ class FirebaseService
             return;
         }
 
-        if ($token) {
-            Log::info("Deleting specific FCM token for user ID {$user->id}: {$token}");
+        if ($token !== null) {
             $user->fcmTokens()->where('token', $token)->delete();
         } else {
             Log::info("Deleting all FCM tokens for user ID {$user->id}");
@@ -196,7 +202,7 @@ class FirebaseService
             try {
                 $this->send($token, $payload);
             } catch (Exception $e) {
-                Log::warning("Multicast failed for token {$token}: " . $e->getMessage());
+                Log::warning('FCM multicast delivery failed.', ['exception_type' => $e::class]);
             }
         }
     }
@@ -262,6 +268,12 @@ class FirebaseService
 
     private function sendFcmRequest(array $message, ?string $token = null): void
     {
+        // Keep automatic background notifications clickable without a second worker alert.
+        $link = $message['data']['url'] ?? '';
+        if (isset($message['notification']) && str_starts_with($link, url('/').'/')) {
+            $message['webpush']['fcm_options']['link'] = $link;
+        }
+
         $this->firebaseToken = $this->generateFirebaseToken();
 
         $response = Http::withHeaders([
@@ -289,15 +301,14 @@ class FirebaseService
 
         $status = $response->status();
         $bodyContent = $response->json();
-        $errorCode = $bodyContent['error']['details'][0]['errorCode'] ?? null;
-        $statusString = $bodyContent['error']['status'] ?? '';
+        $errorCode = collect($bodyContent['error']['details'] ?? [])->pluck('errorCode')->filter()->first();
 
-        if ($token && ($status === 404 || $status === 410 || $errorCode === 'UNREGISTERED' || $errorCode === 'INVALID_ARGUMENT' || $statusString === 'NOT_FOUND')) {
-            Log::warning("Removing unregistered or invalid FCM token: {$token}");
+        // A generic 404 or INVALID_ARGUMENT can also indicate a project or payload error.
+        if ($token && $errorCode === 'UNREGISTERED') {
             UserFcmToken::where('token', $token)->delete();
         }
 
-        Log::error('FCM API request failed: ' . json_encode($bodyContent));
-        throw new Exception('FCM API request failed: ' . ($bodyContent['error']['message'] ?? 'Unknown error'));
+        Log::error('FCM API request failed.', ['status' => $status, 'code' => $errorCode]);
+        throw new Exception('FCM API request failed.');
     }
 }
