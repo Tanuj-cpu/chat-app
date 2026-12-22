@@ -2,24 +2,30 @@
 
 namespace App\Services;
 
-use Firebase\JWT\JWT;
-use App\Models\User;
 use App\Models\UserFcmToken;
+use Exception;
+use Firebase\JWT\JWT;
+use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
+use RuntimeException;
 
 class FirebaseService
 {
-    private $projectId;
-    private $clientEmail;
-    private $privateKey;
-    protected $firebaseToken;
+    private string $projectId;
+    private string $clientEmail;
+    private string $privateKey;
+    protected ?string $firebaseToken = null;
 
     public function __construct()
     {
-        $config = json_decode(
-            file_get_contents(storage_path('app/firebase/firebase_credentials.json')),
-            true
-        );
+        $credentialsPath = storage_path('app/firebase/firebase_credentials.json');
+
+        if (! file_exists($credentialsPath)) {
+            throw new RuntimeException("Firebase credentials file not found at: {$credentialsPath}");
+        }
+
+        $config = json_decode(file_get_contents($credentialsPath), true);
 
         $this->projectId = $config['project_id'];
         $this->clientEmail = $config['client_email'];
@@ -27,7 +33,7 @@ class FirebaseService
     }
 
     /**
-     * Generate a Firebase token (OAuth2 access token) using service account.
+     * Generate a Firebase OAuth2 access token using the service account.
      */
     public function generateFirebaseToken(): string
     {
@@ -42,7 +48,7 @@ class FirebaseService
             'scope' => 'https://www.googleapis.com/auth/firebase.messaging',
             'aud' => 'https://oauth2.googleapis.com/token',
             'iat' => $now,
-            'exp' => $now + 3600, // Token valid for 1 hour
+            'exp' => $now + 3600,
         ];
 
         $jwt = JWT::encode($payload, $this->privateKey, 'RS256');
@@ -51,17 +57,18 @@ class FirebaseService
             'https://oauth2.googleapis.com/token',
             [
                 'grant_type' => 'urn:ietf:params:oauth:grant-type:jwt-bearer',
-                'assertion' => $jwt
+                'assertion' => $jwt,
             ]
         );
 
         $data = $response->json();
-        if (!isset($data['access_token'])) {
-            \Log::error('FCM Token generation failed: ' . json_encode($data));
-            throw new \Exception('Failed to generate Firebase OAuth2 token: ' . ($data['error_description'] ?? $data['error'] ?? 'Unknown error'));
+        if (! isset($data['access_token'])) {
+            Log::error('FCM Token generation failed: ' . json_encode($data));
+            throw new Exception('Failed to generate Firebase OAuth2 token: ' . ($data['error_description'] ?? $data['error'] ?? 'Unknown error'));
         }
 
         $this->firebaseToken = $data['access_token'];
+
         return $this->firebaseToken;
     }
 
@@ -70,48 +77,37 @@ class FirebaseService
      */
     public function send(string $token, array $payload): void
     {
-        $this->firebaseToken = $this->generateFirebaseToken();
-
-        $data = $payload['data'] ?? [];
-        $data = array_map('strval', $data);
-
-        $body = [
-            'message' => [
-                'token' => $token,
+        $message = [
+            'token' => $token,
+            'notification' => [
+                'title' => $payload['title'] ?? '',
+                'body' => $payload['body'] ?? '',
+            ],
+            'android' => [
+                'priority' => 'high',
                 'notification' => [
-                    'title' => $payload['title'] ?? '',
-                    'body'  => $payload['body'] ?? '',
+                    'sound' => 'default',
+                    'click_action' => 'FLUTTER_NOTIFICATION_CLICK',
                 ],
-                'android' => [
-                    'priority' => 'high',
-                    'notification' => [
-                        'sound'        => 'default',
-                        'click_action' => 'FLUTTER_NOTIFICATION_CLICK',
+            ],
+            'apns' => [
+                'payload' => [
+                    'aps' => [
+                        'sound' => 'default',
+                        'badge' => 1,
+                        'content-available' => 1,
                     ],
                 ],
-                'apns' => [
-                    'payload' => [
-                        'aps' => [
-                            'sound'             => 'default',
-                            'badge'             => 1,
-                            'content-available' => 1,
-                        ],
-                    ],
-                    'headers' => ['apns-priority' => '10'],
-                ],
+                'headers' => ['apns-priority' => '10'],
             ],
         ];
 
-        if (!empty($data)) {
-            $body['message']['data'] = $data;
+        $data = $this->normalizeData($payload);
+        if (! empty($data)) {
+            $message['data'] = $data;
         }
 
-        $response = Http::withHeaders([
-            'Authorization' => 'Bearer ' . $this->firebaseToken,
-            'Content-Type'  => 'application/json',
-        ])->post("https://fcm.googleapis.com/v1/projects/{$this->projectId}/messages:send", $body);
-
-        $this->handleResponse($response, $token);
+        $this->sendFcmRequest($message, $token);
     }
 
     /**
@@ -120,16 +116,16 @@ class FirebaseService
     public function saveToken(string $token): void
     {
         $user = auth()->user();
-        if (!$user) {
-            \Log::warning("Attempted to save FCM token, but no user is authenticated.");
+        if (! $user) {
+            Log::warning('Attempted to save FCM token, but no user is authenticated.');
+
             return;
         }
 
-        // If the token is already registered to another user, transfer it
         $existing = UserFcmToken::where('token', $token)->first();
         if ($existing) {
             if ($existing->user_id !== $user->id) {
-                \Log::info("FCM token transferred from user ID {$existing->user_id} to {$user->id}.");
+                Log::info("FCM token transferred from user ID {$existing->user_id} to {$user->id}.");
                 $existing->user_id = $user->id;
                 $existing->last_used_at = now();
                 $existing->save();
@@ -138,7 +134,7 @@ class FirebaseService
                 $existing->update(['last_used_at' => now()]);
             }
         } else {
-            \Log::info("Creating new FCM token record for user ID {$user->id}.");
+            Log::info("Creating new FCM token record for user ID {$user->id}.");
             UserFcmToken::create([
                 'user_id' => $user->id,
                 'token' => $token,
@@ -153,11 +149,13 @@ class FirebaseService
     public function getToken(): ?string
     {
         $user = auth()->user();
-        if (!$user) {
+        if (! $user) {
             return null;
         }
+
         $latest = $user->fcmTokens()->orderBy('last_used_at', 'desc')->first();
-        return $latest ? $latest->token : null;
+
+        return $latest?->token;
     }
 
     /**
@@ -166,14 +164,16 @@ class FirebaseService
     public function deleteToken(?string $token = null): void
     {
         $user = auth()->user();
-        if ($user) {
-            if ($token) {
-                \Log::info("Deleting specific FCM token for user ID {$user->id}: {$token}");
-                $user->fcmTokens()->where('token', $token)->delete();
-            } else {
-                \Log::info("Deleting all FCM tokens for user ID {$user->id}");
-                $user->fcmTokens()->delete();
-            }
+        if (! $user) {
+            return;
+        }
+
+        if ($token) {
+            Log::info("Deleting specific FCM token for user ID {$user->id}: {$token}");
+            $user->fcmTokens()->where('token', $token)->delete();
+        } else {
+            Log::info("Deleting all FCM tokens for user ID {$user->id}");
+            $user->fcmTokens()->delete();
         }
     }
 
@@ -183,6 +183,7 @@ class FirebaseService
     public function hasToken(): bool
     {
         $user = auth()->user();
+
         return $user ? $user->fcmTokens()->exists() : false;
     }
 
@@ -194,8 +195,8 @@ class FirebaseService
         foreach ($tokens as $token) {
             try {
                 $this->send($token, $payload);
-            } catch (\Exception $e) {
-                \Log::warning("Multicast failed for token {$token}: " . $e->getMessage());
+            } catch (Exception $e) {
+                Log::warning("Multicast failed for token {$token}: " . $e->getMessage());
             }
         }
     }
@@ -205,56 +206,31 @@ class FirebaseService
      */
     public function sendToTopic(string $topic, array $payload): void
     {
-        $this->firebaseToken = $this->generateFirebaseToken();
-        
-        $data = $payload['data'] ?? [];
-        $data = array_map('strval', $data);
-
-        $body = [
-            'message' => [
-                'topic' => $topic,
-                'notification' => [
-                    'title' => $payload['title'] ?? '',
-                    'body' => $payload['body'] ?? '',
-                ],
+        $message = [
+            'topic' => $topic,
+            'notification' => [
+                'title' => $payload['title'] ?? '',
+                'body' => $payload['body'] ?? '',
             ],
         ];
 
-        if (!empty($data)) {
-            $body['message']['data'] = $data;
+        $data = $this->normalizeData($payload);
+        if (! empty($data)) {
+            $message['data'] = $data;
         }
 
-        $response = Http::withHeaders([
-            'Authorization' => 'Bearer ' . $this->firebaseToken,
-            'Content-Type' => 'application/json',
-        ])->post("https://fcm.googleapis.com/v1/projects/{$this->projectId}/messages:send", $body);
-
-        $this->handleResponse($response);
+        $this->sendFcmRequest($message);
     }
 
     /**
-     * Send data only notification.
+     * Send data-only notification.
      */
     public function sendData(string $token, array $payload): void
     {
-        $this->firebaseToken = $this->generateFirebaseToken();
-        
-        $data = $payload['data'] ?? [];
-        $data = array_map('strval', $data);
-
-        $body = [
-            'message' => [
-                'token' => $token,
-                'data' => $data,
-            ],
-        ];
-
-        $response = Http::withHeaders([
-            'Authorization' => 'Bearer ' . $this->firebaseToken,
-            'Content-Type' => 'application/json',
-        ])->post("https://fcm.googleapis.com/v1/projects/{$this->projectId}/messages:send", $body);
-
-        $this->handleResponse($response, $token);
+        $this->sendFcmRequest([
+            'token' => $token,
+            'data' => $this->normalizeData($payload),
+        ], $token);
     }
 
     /**
@@ -262,30 +238,38 @@ class FirebaseService
      */
     public function sendWithImage(string $token, array $payload): void
     {
-        $this->firebaseToken = $this->generateFirebaseToken();
-        
-        $data = $payload['data'] ?? [];
-        $data = array_map('strval', $data);
-
-        $body = [
-            'message' => [
-                'token' => $token,
-                'notification' => [
-                    'title' => $payload['title'] ?? '',
-                    'body' => $payload['body'] ?? '',
-                    'image' => $payload['image'] ?? '',
-                ],
+        $message = [
+            'token' => $token,
+            'notification' => [
+                'title' => $payload['title'] ?? '',
+                'body' => $payload['body'] ?? '',
+                'image' => $payload['image'] ?? '',
             ],
         ];
 
-        if (!empty($data)) {
-            $body['message']['data'] = $data;
+        $data = $this->normalizeData($payload);
+        if (! empty($data)) {
+            $message['data'] = $data;
         }
 
+        $this->sendFcmRequest($message, $token);
+    }
+
+    private function normalizeData(array $payload): array
+    {
+        return array_map('strval', $payload['data'] ?? []);
+    }
+
+    private function sendFcmRequest(array $message, ?string $token = null): void
+    {
+        $this->firebaseToken = $this->generateFirebaseToken();
+
         $response = Http::withHeaders([
-            'Authorization' => 'Bearer '. $this->firebaseToken,
+            'Authorization' => 'Bearer ' . $this->firebaseToken,
             'Content-Type' => 'application/json',
-        ])->post("https://fcm.googleapis.com/v1/projects/{$this->projectId}/messages:send", $body);
+        ])->post("https://fcm.googleapis.com/v1/projects/{$this->projectId}/messages:send", [
+            'message' => $message,
+        ]);
 
         $this->handleResponse($response, $token);
     }
@@ -293,12 +277,13 @@ class FirebaseService
     /**
      * Handle the HTTP response from the FCM API and clean up invalid tokens if needed.
      */
-    private function handleResponse(\Illuminate\Http\Client\Response $response, ?string $token = null): void
+    private function handleResponse(Response $response, ?string $token = null): void
     {
         if ($response->successful()) {
             if ($token) {
                 UserFcmToken::where('token', $token)->update(['last_used_at' => now()]);
             }
+
             return;
         }
 
@@ -308,11 +293,11 @@ class FirebaseService
         $statusString = $bodyContent['error']['status'] ?? '';
 
         if ($token && ($status === 404 || $status === 410 || $errorCode === 'UNREGISTERED' || $errorCode === 'INVALID_ARGUMENT' || $statusString === 'NOT_FOUND')) {
-            \Log::warning("Removing unregistered or invalid FCM token: {$token}");
+            Log::warning("Removing unregistered or invalid FCM token: {$token}");
             UserFcmToken::where('token', $token)->delete();
         }
 
-        \Log::error('FCM API request failed: ' . json_encode($bodyContent));
-        throw new \Exception('FCM API request failed: ' . ($bodyContent['error']['message'] ?? 'Unknown error'));
+        Log::error('FCM API request failed: ' . json_encode($bodyContent));
+        throw new Exception('FCM API request failed: ' . ($bodyContent['error']['message'] ?? 'Unknown error'));
     }
 }
