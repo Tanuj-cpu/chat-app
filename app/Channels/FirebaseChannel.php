@@ -45,7 +45,7 @@ class FirebaseChannel
             } catch (\Exception $e) {
                 // Log issues but don't break the loop, so other devices still receive it.
                 // Invalid/unregistered tokens are deleted automatically inside FirebaseService::send().
-                \Log::warning("Failed to send FCM notification to token {$token}: " . $e->getMessage());
+                \Log::warning('FCM delivery failed.', ['exception_type' => $e::class]);
             }
         }
     }

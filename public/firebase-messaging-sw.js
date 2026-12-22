@@ -14,13 +14,14 @@ firebase.initializeApp({
 const messaging = firebase.messaging();
 
 messaging.onBackgroundMessage((payload) => {
-  console.log('Background message received:', payload);
+  // Firebase already displays notification payloads in the background.
+  if (payload.notification) return;
   const title = payload.data?.title || payload.notification?.title || 'New Message';
   const body = payload.data?.body || payload.notification?.body || '';
   const icon = payload.data?.sender_avatar || '/assets/icons/chat-bubble.png';
   const url = payload.data?.url || '/chat';
 
-  self.registration.showNotification(title, {
+  return self.registration.showNotification(title, {
     body: body,
     icon: icon,
     data: { url: url },

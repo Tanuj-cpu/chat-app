@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Auth;
 
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Auth\LoginRequest;
+use App\Services\FirebaseService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -34,8 +35,17 @@ class AuthenticatedSessionController extends Controller
     /**
      * Destroy an authenticated session.
      */
-    public function destroy(Request $request): RedirectResponse
+    public function destroy(Request $request, FirebaseService $firebase): RedirectResponse
     {
+        // Never request a new browser token during logout or delete other devices.
+        if ($request->session()->has('fcm_token')) {
+            try {
+                $firebase->deleteToken($request->session()->get('fcm_token'));
+            } catch (\Throwable) {
+                logger()->warning('FCM cleanup failed during logout.');
+            }
+        }
+
         Auth::guard('web')->logout();
 
         $request->session()->invalidate();

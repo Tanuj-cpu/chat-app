@@ -124,7 +124,7 @@ class ChatController extends Controller
     public function startConversation(Request $request): JsonResponse
     {
         $request->validate([
-            'user_id' => 'required|exists:users,id|not_in:' . $request->user()->id,
+            'user_id' => 'required|integer|exists:users,id|not_in:' . $request->user()->id,
         ]);
 
         $conversation = $this->chatService->startConversation(

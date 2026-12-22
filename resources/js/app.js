@@ -2,8 +2,7 @@ import './bootstrap';
 import 'bootstrap/dist/js/bootstrap.bundle.min.js';
 import '../css/app.css';
 import Alpine from 'alpinejs';
-import { getToken } from 'firebase/messaging';
-import { messaging, requestFcmToken } from './firebase';
+import { requestFcmToken } from './firebase';
 
 window.Alpine = Alpine;
 Alpine.start();
@@ -31,7 +30,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     console.log("FCM Token retrieved and synchronized successfully.");
                 }
             }).catch(err => {
-                console.error("FCM Token registration failed:", err);
+                console.error("FCM Token registration failed:", err.code || err.message);
             });
         }, 1000); // 1-second delay to ensure browser load state is stable
 
@@ -166,43 +165,5 @@ document.addEventListener('DOMContentLoaded', () => {
                     }
                 }
             });
-    }
-});
-
-// Intercept logout and delete FCM token from backend first
-document.addEventListener('submit', (e) => {
-    const form = e.target;
-    if (form && form.action && form.action.endsWith('/logout') && !form.dataset.fcmCleaned) {
-        e.preventDefault();
-        
-        // Disable submit button if present to prevent multiple clicks
-        const submitBtn = form.querySelector('[type="submit"]');
-        if (submitBtn) submitBtn.disabled = true;
-
-        (async () => {
-            try {
-                // Get current token
-                const token = await getToken(messaging);
-                if (token) {
-                    // Call backend to delete the token
-                    await fetch('/firebase/token/delete', {
-                        method: 'POST',
-                        headers: {
-                            'Content-Type': 'application/json',
-                            'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]').content,
-                            'Accept': 'application/json',
-                        },
-                        body: JSON.stringify({ token })
-                    });
-                    console.log("FCM Token cleaned up on logout successfully.");
-                }
-            } catch (err) {
-                console.warn('FCM token cleanup failed on logout:', err);
-            } finally {
-                // Submit the form
-                form.dataset.fcmCleaned = 'true';
-                form.submit();
-            }
-        })();
     }
 });

@@ -1,7 +1,7 @@
 // Import the functions you need from the SDKs you need
 import { initializeApp } from "firebase/app";
 import { getAnalytics } from "firebase/analytics";
-import { getMessaging, getToken, onMessage } from "firebase/messaging";
+import { getMessaging, getToken, isSupported, onMessage } from "firebase/messaging";
 
 // Your web app's Firebase configuration
 // For Firebase JS SDK v7.20.0 and later, measurementId is optional
@@ -15,17 +15,41 @@ const firebaseConfig = {
   measurementId: "G-M1MQD9K4MT"
 };
 
-// Initialize Firebase
-const app = initializeApp(firebaseConfig);
-const analytics = getAnalytics(app);
-const messaging = getMessaging(app);
+let app;
+try {
+  app = initializeApp(firebaseConfig);
+  getAnalytics(app);
+} catch {
+  console.warn('Firebase initialization unavailable');
+}
 
 export async function requestFcmToken() {
-  const permission = await Notification.requestPermission();
-  if (permission !== "granted") {
-    console.warn("Notification permission denied");
+  if (!app || !('Notification' in window) || !(await isSupported())) return null;
+
+  const permission = Notification.permission === 'default'
+    ? await Notification.requestPermission()
+    : Notification.permission;
+  if (permission !== 'granted') {
+    console.warn('Notification permission denied');
     return null;
   }
+
+  const messaging = getMessaging(app);
+
+  onMessage(messaging, ({ notification, data, messageId }) => {
+    if (Notification.permission !== 'granted') return;
+    const title = notification?.title || data?.title || 'New message';
+    const options = {
+      body: notification?.body || data?.body || '',
+      icon: '/assets/icons/chat-bubble.png',
+      tag: messageId,
+    };
+    try {
+      new Notification(title, options);
+    } catch {
+      console.warn('Foreground notification unavailable');
+    }
+  });
 
   const token = await getToken(messaging, {
     vapidKey: "BPlJCJ-hYFgS-hNWE5EW7e4BAbCcMxp5Dnn_lKPFTQfIbVBtuzQHPzYzox2wDKU7-_JoFTlzzUEMyYRwxJ2qsq4",
@@ -36,7 +60,7 @@ export async function requestFcmToken() {
     return null;
   }
 
-  await fetch("/firebase/token", {
+  const response = await fetch("/firebase/token", {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -46,18 +70,9 @@ export async function requestFcmToken() {
     body: JSON.stringify({ token }),
   });
 
+  if (!response.ok || !(await response.json()).success) {
+    throw new Error('FCM registration rejected');
+  }
+
   return token;
 }
-
-// Handle foreground notifications
-onMessage(messaging, (payload) => {
-  console.log("Foreground message received:", payload);
-  if (Notification.permission === "granted") {
-    new Notification(payload.notification.title, {
-      body: payload.notification.body,
-      icon: "/assets/icons/chat-bubble.png"
-    });
-  }
-});
-
-export { messaging };

@@ -23,7 +23,13 @@ class FirebaseController extends Controller
             'token' => 'required|string|max:500',
         ]);
 
+        $previous = $request->session()->get('fcm_token');
         $this->firebaseService->saveToken($request->token);
+        $request->session()->put('fcm_token', $request->token);
+
+        if ($previous !== null && $previous !== $request->token) {
+            $this->firebaseService->deleteToken($previous);
+        }
 
         return response()->json(['success' => true]);
     }
@@ -38,6 +44,9 @@ class FirebaseController extends Controller
         ]);
 
         $this->firebaseService->deleteToken($request->token);
+        if ($request->session()->get('fcm_token') === $request->token) {
+            $request->session()->forget('fcm_token');
+        }
 
         return response()->json(['success' => true]);
     }
