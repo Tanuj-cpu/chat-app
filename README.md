@@ -46,13 +46,13 @@ Configure the following in `.env`:
 
 ## Running the Application
 
-Start the full local development stack (HTTP server, queue listener, Pail log tailer, and Vite):
+Start the full local development stack (HTTP server, queue listener, Pail log tailer, Vite, and Reverb WebSocket server):
 
 ```bash
 composer dev
 ```
 
-For real-time WebSocket broadcasting, run Reverb in a separate terminal:
+Or run Reverb standalone in a separate terminal if needed:
 
 ```bash
 php artisan reverb:start
